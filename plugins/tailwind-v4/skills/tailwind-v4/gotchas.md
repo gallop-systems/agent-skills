@@ -93,6 +93,16 @@ theme, so the build emits the polyfilled value on that element:
 <div class="scheme-scope [color-scheme:dark] bg-surface text-fg">…</div>
 ```
 
+Two conditions for it to work:
+
+- The forced scheme must come from processed CSS (a class such as `[color-scheme:dark]`
+  or a rule in your stylesheet), not an inline `style="color-scheme: dark"`. Lightning
+  CSS only adds the `--lightningcss-*` switches to declarations it compiles.
+- Re-declare the variable that actually holds `light-dark()`. If a token is an alias
+  (`--color-surface: var(--surface)`), `--theme(... inline)` emits `var(--surface)`,
+  which still inherits the value resolved at `:root`; re-declare `--surface` in the
+  scope instead.
+
 Verify against a build, not dev: grep the built CSS for `lightningcss-dark` and check
 the `.scheme-scope` rule carries the `var(--lightningcss-light, …)` values.
 
