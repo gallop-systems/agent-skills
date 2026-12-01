@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.33.1](https://github.com/gallop-systems/agent-skills/compare/agent-skills-v1.33.0...agent-skills-v1.33.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **tailwind-v4:** document why a forced color-scheme child stays light in production ([#123](https://github.com/gallop-systems/agent-skills/issues/123)) ([ab09e3f](https://github.com/gallop-systems/agent-skills/commit/ab09e3fe5910f316827ff28c3544828f4e8c88fe))
+
 ## [1.33.0](https://github.com/gallop-systems/agent-skills/compare/agent-skills-v1.32.0...agent-skills-v1.33.0) (2026-11-20)
 
 
