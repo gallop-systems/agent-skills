@@ -63,6 +63,49 @@ at render and won't follow `prefers-color-scheme`. A `colors: ["#18181b"]`
 Rule: use tokens in app markup, so there is no `dark:` half to forget. Keep raw palette classes for meaning-carrying
 hues (red for an error, green for success). Don't restyle layer components with `dark:` pairs: change the token.
 
+## A child that forces its own `color-scheme` doesn't flip `light-dark()` tokens in production
+
+Symptom: an element that sets its own scheme (a "dark preview" card with
+`[color-scheme:dark]` on a light page) shows dark on `yarn dev` but in production
+keeps the page's light `bg-surface`/`text-fg`, while anything set inline flips fine.
+
+Cause: the production build runs the CSS through Lightning CSS, which polyfills each
+`light-dark()` token on `:root` as
+`--color-surface: var(--lightningcss-light, #fff) var(--lightningcss-dark, #18181b)`.
+A custom property resolves where it is declared, so the token is fixed at `:root`.
+The child's `color-scheme` sets `--lightningcss-*` on itself, but the tokens it
+inherits are already resolved. Dev doesn't polyfill, and inline-style `light-dark()`
+isn't polyfilled, which is why both look right.
+
+Fix: give the element a class that re-declares the tokens it uses, inlined from the
+theme, so the build emits the polyfilled value on that element:
+
+```css
+/* main.css */
+.scheme-scope {
+  --color-surface: --theme(--color-surface inline);
+  --color-fg: --theme(--color-fg inline);
+  /* ...every --color-* token the element (and its children) uses */
+}
+```
+
+```html
+<div class="scheme-scope [color-scheme:dark] bg-surface text-fg">…</div>
+```
+
+Two conditions for it to work:
+
+- The forced scheme must come from processed CSS (a class such as `[color-scheme:dark]`
+  or a rule in your stylesheet), not an inline `style="color-scheme: dark"`. Lightning
+  CSS only adds the `--lightningcss-*` switches to declarations it compiles.
+- Re-declare the variable that actually holds `light-dark()`. If a token is an alias
+  (`--color-surface: var(--surface)`), `--theme(... inline)` emits `var(--surface)`,
+  which still inherits the value resolved at `:root`; re-declare `--surface` in the
+  scope instead.
+
+Verify against a build, not dev: grep the built CSS for `lightningcss-dark` and check
+the `.scheme-scope` rule carries the `var(--lightningcss-light, …)` values.
+
 ## Don't port a v3 `tailwind.config.js` into a v4 app
 
 None of it applies, and some of it actively breaks:

@@ -101,7 +101,8 @@ default. Two consequences:
 
 The full set mined from real debugging sessions — `@apply` in scoped `<style>`,
 JS-driven colors that can't read tokens, `@import url()` ordering, why raw
-palette classes plus `dark:` don't mix with tokens, and more — is in
+palette classes plus `dark:` don't mix with tokens, why a child that forces
+its own `color-scheme` stays light in production, and more — is in
 [gotchas.md](gotchas.md). Read it when touching CSS in this stack.
 
 ## Optional tooling
