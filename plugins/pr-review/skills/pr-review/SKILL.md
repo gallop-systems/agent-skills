@@ -61,6 +61,10 @@ For the mechanics of the fix-and-re-review loop, see the `git-github` skill's ex
 
 For changes that touch money, permissions, migrations or concurrency, or when the user asks for a thorough review, run one focused reviewer per concern in parallel, as described in [focus-areas.md](focus-areas.md). It costs several reviews per PR and produces many more claims, so the judge step is not optional there.
 
+## In CI
+
+The same three steps can run on a pull request and post the confirmed findings inline. Setup is in [ci/pr-review](https://github.com/gallop-systems/agent-skills/tree/main/ci/pr-review) in the agent-skills repository. That workflow reads `brief-prompt.md` and `judge.md` from here, so a change to either changes the CI reviewer too.
+
 ## Files
 
 - [brief-prompt.md](brief-prompt.md): the brief builder's prompt.

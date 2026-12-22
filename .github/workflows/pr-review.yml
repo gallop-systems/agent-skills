@@ -1,0 +1,265 @@
+name: PR review
+
+# Runs the pr-review skill (brief, review, judge) on a pull request and posts the
+# confirmed findings inline as the reviewer's GitHub App. Other repositories call
+# this workflow; setup is in ci/pr-review/README.md.
+#
+# Each step is its own job. The jobs that run a model only ever hold that model's
+# key and a read-only token. The app's key exists only in the last job, which runs
+# no model and no code from the pull request.
+
+on:
+  workflow_call:
+    inputs:
+      skill-ref:
+        description: Branch, tag or commit of agent-skills to take the skill and scripts from
+        type: string
+        default: main
+      brief-model:
+        type: string
+        default: haiku
+      review-model:
+        description: Codex model. Empty uses the Codex default.
+        type: string
+        default: ""
+      judge-model:
+        type: string
+        default: opus
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+      # One of these two.
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      REVIEWER_APP_CLIENT_ID:
+        required: true
+      REVIEWER_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  CLAUDE_CODE_VERSION: 2.1.332
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      head: ${{ steps.gate.outputs.head }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: gallop-systems/agent-skills
+          ref: ${{ inputs.skill-ref }}
+          path: skill
+          persist-credentials: false
+      - run: mkdir context
+      - id: gate
+        run: node skill/ci/pr-review/cli.mjs gate "$GITHUB_WORKSPACE/context"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.gate.outputs.head }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - if: steps.gate.outputs.run == 'true'
+        name: Write the diff
+        working-directory: repo
+        env:
+          BASE: ${{ steps.gate.outputs.base }}
+        run: |
+          git log --format='%h %B' "$BASE..HEAD" > ../context/commits.txt
+          git -c core.quotePath=false diff --no-ext-diff "$BASE...HEAD" -- . \
+            ':(exclude,glob)**/yarn.lock' ':(exclude,glob)**/package-lock.json' \
+            ':(exclude,glob)**/pnpm-lock.yaml' ':(exclude,glob)**/bun.lock' \
+            ':(exclude,glob)**/server/db/db.d.ts' ':(exclude,glob)**/*.snap' \
+            ':(exclude)layers/gallop-ui' > ../context/diff.patch
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-context
+          path: context
+          retention-days: 7
+
+  brief:
+    name: Brief
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: gallop-systems/agent-skills
+          ref: ${{ inputs.skill-ref }}
+          path: skill
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-context
+          path: context
+      - run: node skill/ci/pr-review/cli.mjs brief-prompt "$GITHUB_WORKSPACE/context"
+      - run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Build the brief
+        working-directory: repo
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.brief-model }}
+        run: |
+          # An empty key would otherwise be used in place of the token.
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          claude -p --restricted --strict-mcp-config --no-session-persistence \
+            --tools "Read,Grep,Glob" --allowedTools "Read,Grep,Glob" \
+            --add-dir "$GITHUB_WORKSPACE/context" --model "$MODEL" \
+            < ../context/brief-prompt.txt > ../context/brief.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-brief
+          path: context/brief.md
+          retention-days: 7
+
+  review:
+    name: Review
+    needs: [prepare, brief]
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      findings: ${{ steps.codex.outputs.final-message }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: gallop-systems/agent-skills
+          ref: ${{ inputs.skill-ref }}
+          path: skill
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-context
+          path: context
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-brief
+          path: context
+      - run: node skill/ci/pr-review/cli.mjs review-prompt "$GITHUB_WORKSPACE/context"
+      # Keep this the last step: nothing should run on this machine after Codex.
+      - id: codex
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: ${{ github.workspace }}/context/review-prompt.txt
+          output-schema-file: ${{ github.workspace }}/context/findings-schema.json
+          working-directory: ${{ github.workspace }}/repo
+          model: ${{ inputs.review-model }}
+          permission-profile: ":read-only"
+          safety-strategy: drop-sudo
+
+  judge:
+    name: Judge
+    needs: [prepare, review]
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: gallop-systems/agent-skills
+          ref: ${{ inputs.skill-ref }}
+          path: skill
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-context
+          path: context
+      - id: prompt
+        run: node skill/ci/pr-review/cli.mjs judge-prompt "$GITHUB_WORKSPACE/context"
+        env:
+          FINDINGS: ${{ needs.review.outputs.findings }}
+      - if: steps.prompt.outputs.needed == 'true'
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Judge the findings
+        if: steps.prompt.outputs.needed == 'true'
+        working-directory: repo
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.judge-model }}
+        run: |
+          # An empty key would otherwise be used in place of the token.
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          claude -p --restricted --strict-mcp-config --no-session-persistence \
+            --tools "Read,Grep,Glob" --allowedTools "Read,Grep,Glob" \
+            --add-dir "$GITHUB_WORKSPACE/context" --model "$MODEL" --output-format json \
+            --json-schema "$(cat ../context/verdicts-schema.json)" \
+            < ../context/judge-prompt.txt > ../context/judge-output.json
+      - if: steps.prompt.outputs.needed == 'true'
+        run: node skill/ci/pr-review/cli.mjs judge-result "$GITHUB_WORKSPACE/context"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-verdicts
+          path: |
+            context/findings.json
+            context/verdicts.json
+          retention-days: 7
+
+  post:
+    name: Post
+    needs: [prepare, judge]
+    if: needs.prepare.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: gallop-systems/agent-skills
+          ref: ${{ inputs.skill-ref }}
+          path: skill
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-context
+          path: context
+      - uses: actions/download-artifact@v5
+        with:
+          name: pr-review-verdicts
+          path: context
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.REVIEWER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - run: node skill/ci/pr-review/cli.mjs post "$GITHUB_WORKSPACE/context"
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
