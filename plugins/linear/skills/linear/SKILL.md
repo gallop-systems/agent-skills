@@ -7,7 +7,7 @@ description: Create, triage, and manage Linear issues at Gallop Systems followin
 
 ## Linear Tooling — MCP First, `linear.mjs` as Fallback
 
-**Default to the Linear MCP server (`mcp__linear__*` tools)** for all standard operations: creating/updating issues, listing projects/milestones/cycles/initiatives/labels/users, comments, etc. The MCP tools take strings directly — pass real markdown with real newlines, no JSON-escaping.
+**Default to the Linear MCP server** for all standard operations: creating/updating issues, listing projects/milestones/cycles/initiatives/labels/users, comments, etc. The MCP tools take strings directly — pass real markdown with real newlines, no JSON-escaping.
 
 **Use `linear.mjs` only for things MCP doesn't expose:**
 - `batch-move-to-milestone` — rate-limit-aware bulk moves
@@ -16,16 +16,29 @@ description: Create, triage, and manage Linear issues at Gallop Systems followin
 
 For those, read [`cli.md`](cli.md) — it covers the CLI's one-time setup (workspace config, `LINEAR_API_KEY`) and every command's syntax.
 
-**Verify every MCP write.** `mcp__linear__save_issue` has been seen returning success without applying `labels` or the milestone — and its response echo can omit fields it did apply. After each create/update, re-read the issue with `mcp__linear__get_issue` and confirm labels, project, and milestone are all set. Pass UUIDs rather than names for those fields; if one still won't stick, set it with `linear.mjs api` (`issueUpdate` with `labelIds` / `projectMilestoneId`). Don't report the issue as done until it verifies.
+**Main tools.** This skill names the tools without their prefix, because the prefix depends on how the server was connected:
+
+| To | Use |
+|----|-----|
+| Find something by text or identifier | `SearchEntities` |
+| Read an issue, project, initiative or document | `RetrieveEntities` (choose fields with `selectByType`; `DescribeEntityTypes` lists them) |
+| List | `ListIssues`, `ListProjects`, `ListInitiativesInView`, `ListTeams` |
+| Create or change an issue | `CreateIssue`, `UpdateIssue` |
+| Comment | `PostComment` |
+
+`RetrieveEntities` accepts identifiers (`ACME-12`), but the write tools need UUIDs, so look the entity up first.
+
+**Verify every MCP write.** Issue writes have been seen returning success without applying `labels` or the milestone. After each create/update, re-read the issue with `RetrieveEntities` and confirm `labels`, `project`, and `projectMilestone` are all set. If one won't stick, set it with `linear.mjs api` (`issueUpdate` with `labelIds` / `projectMilestoneId`). Don't report the issue as done until it verifies.
 
 **Write serially.** Linear can drop rapid-fire mutations and still return success. Make MCP writes one at a time — never in parallel — and verify as above.
 
 ### MCP setup check
 
-This skill routes most operations through `mcp__linear__*` tools. Before doing any Linear work, verify the MCP server is available:
+This skill routes most operations through Linear's MCP server. Before doing any Linear work, verify it is available:
 
-- **Not installed:** if no `mcp__linear__*` tools appear in your toolset, stop and tell the user: *"This skill needs Linear's MCP server. Install it with `claude mcp add --transport sse linear https://mcp.linear.app/sse`, restart Claude Code, then tell me to continue."* Don't try to fall back to `linear.mjs` for everything — the CLI only covers a small subset of operations.
-- **Installed but not authorized:** if a `mcp__linear__*` call returns an auth/OAuth error, tell the user: *"The Linear MCP server is installed but not authorized. The next call will open a browser to sign in — please complete OAuth, then tell me to continue."*
+- **Recognize it by its tools, not its prefix.** A server added with `claude mcp add` gives `mcp__linear__CreateIssue`; a claude.ai connector gives the same tools under another prefix, which can be an opaque ID (`mcp__<connector-id>__CreateIssue`). Either one works. If tools are loaded on demand, search for them before deciding they are missing.
+- **Not installed:** if no Linear tools are available under any prefix, stop and tell the user: *"This skill needs Linear's MCP server. Install it with `claude mcp add --transport http linear https://mcp.linear.app/mcp`, restart Claude Code, then tell me to continue."* Don't try to fall back to `linear.mjs` for everything — the CLI only covers a small subset of operations.
+- **Installed but not authorized:** if a Linear call returns an auth/OAuth error, tell the user: *"The Linear MCP server is installed but not authorized. The next call will open a browser to sign in — please complete OAuth, then tell me to continue."*
 
 Don't silently skip these checks. A user who hits an MCP error mid-task without context will be confused.
 
@@ -96,7 +109,7 @@ There is no `fullstack` label — an issue that touches several layers carries e
 | **L** | `5` | Large, may span multiple days | 2–3 days |
 | **XL** | `8` | Very large — consider breaking down | 3+ days, likely needs subtasks |
 
-The MCP server and the CLI's `--estimate` both take the numeric **Value**, not the letter (e.g. `3` for M). If an issue is XL, break it into smaller sub-issues before starting work.
+Use the numeric **Value**, not the letter: `estimate: {"points": 3}` for M on the MCP server, `--estimate 3` on the CLI. If an issue is XL, break it into smaller sub-issues before starting work.
 
 ---
 
@@ -110,7 +123,7 @@ The MCP server and the CLI's `--estimate` both take the numeric **Value**, not t
 
 **Check for duplicates first.** Before creating an issue, search the team's open and recently completed issues for the same or overlapping work. If one exists, show the user its title, status, assignee, and link, and ask whether to skip, update/comment on the existing issue, or create the new one anyway because the scope differs. Never silently create a duplicate.
 
-**Closing a duplicate.** Comment on the duplicate explaining why and linking the original, then mark it with `duplicateOf` (MCP `save_issue`) — that moves it to the **Duplicate** status. Don't just cancel it.
+**Closing a duplicate.** Comment on the duplicate explaining why and linking the original, then mark it with `UpdateIssue` and `issueRelations: [{"isDuplicateOf": "<original UUID>"}]` — that moves it to the **Duplicate** status. Don't just cancel it.
 
 **Fill in everything you can.** Set priority, estimate, one type label plus every domain label it touches (see **Labels**), and an assignee (see **Assignment Guidelines**) as a best-effort draft — the user adjusts them while fleshing the issue out.
 
@@ -119,9 +132,9 @@ The MCP server and the CLI's `--estimate` both take the numeric **Value**, not t
 ### Issue Dependencies
 
 Use the MCP server for issue relations:
-- **Add:** `mcp__linear__save_issue` with `blocks` / `blockedBy` (issue identifiers, e.g. `["ACME-12"]`). Append-only — existing relations are kept.
-- **Remove:** `mcp__linear__save_issue` with `removeBlocks` / `removeBlockedBy`.
-- **List:** `mcp__linear__get_issue` with `includeRelations: true` — returns `blocks`, `blockedBy`, `relatedTo`, and `duplicateOf`.
+- **Add:** `UpdateIssue` with `issueRelations`, e.g. `[{"isBlockedBy": "<issue UUID>"}]`. Also `isBlocking`, `isRelatedTo`, `isDuplicateOf`. On `CreateIssue` the same list is called `relationships`.
+- **Remove:** `UpdateIssue` with `issueRelations: [{"unrelatedTo": "<issue UUID>"}]`. This removes every relation between the two issues, so add back any that should stay.
+- **List:** `RetrieveEntities` on the issue, selecting `relations`.
 
 ### Comments
 
@@ -163,7 +176,7 @@ A plain, sentence-case statement of the outcome — "Send a quote by email from 
 
 1. **Doc header** — if the project has its project docs (see the `project-docs` skill) ("Our thinking", "How they operate"), always open with a line linking the sections this issue relies on, then `---`:
    `**Context:** [Our thinking — <section>](url) · [How they operate — <section>](url)`
-   Attach the same links to the issue (`links` on `save_issue`).
+   Attach the same links to the issue (`links` on `CreateIssue` / `UpdateIssue`).
 2. **`## Context`** — a few sentences on the intent: who's affected, what they're trying to do, and what gets in their way today. Not the solution.
 3. **The type's sections** (below).
 4. **`## Acceptance criteria`** — checkboxes describing observable outcomes; end with `Tests written` for any code work.
@@ -199,12 +212,12 @@ This keeps issues focused, enables parallel assignment (the Backend lead on back
 **Steps:**
 1. Create the **backend issue** using the **Backend** layout (labels: `Feature`, `Backend`, plus `DB` if it changes the schema)
 2. Create the **frontend issue** using the **Frontend** layout (labels: `Feature`, `Frontend`)
-3. **Create the Linear dependency:** update the frontend issue with `mcp__linear__save_issue` `blockedBy: ["<backend issue identifier>"]` (or pass it on create), so the backend issue blocks the frontend issue
+3. **Create the Linear dependency:** update the frontend issue with `UpdateIssue` and `issueRelations: [{"isBlockedBy": "<backend issue UUID>"}]` (or pass it as `relationships` on `CreateIssue`), so the backend issue blocks the frontend issue
 
 **Example:** "Add admin button to complete all job tasks"
 - **Backend issue:** Support marking all tasks for a job as complete in a single operation; admin-only, should be atomic
 - **Frontend issue:** Admin-only button on job page, confirmation dialog, API call, toast
-- **Dependency:** frontend issue `blockedBy` the backend issue
+- **Dependency:** frontend issue is blocked by the backend issue
 
 > **Note:** If the feature is simple enough that the backend is trivial (e.g., a single straightforward CRUD endpoint), it's acceptable to create one combined issue assigned to the person doing both. Use your judgement.
 
@@ -252,7 +265,7 @@ The initiative `content` field stores **client-level context only** — NOT data
 
 ### How to Get Current Data
 
-Read the initiative with `mcp__linear__get_initiative` and the client's issues with `mcp__linear__list_issues`, then write the new content with `mcp__linear__save_initiative`. Repo links go on the initiative via the CLI's `add-initiative-link` (see `cli.md`).
+Read the initiative with `RetrieveEntities` (select `content`) and the client's issues with `ListIssues`, then write the new content with `UpdateInitiative`. Repo links go on the initiative via the CLI's `add-initiative-link` (see `cli.md`).
 
 ---
 
@@ -266,8 +279,8 @@ An **Initiative** represents **one signed proposal** for a client, not the clien
 
 **The current roster is not stored in this repo — fetch it live from Linear.** Initiatives are the source of truth for which engagements exist, their descriptions, and their repo links:
 
-- **List all clients:** `mcp__linear__list_initiatives`
-- **Read a client's full details (overview, repo structure, domain notes):** `mcp__linear__get_initiative` — these live in the initiative's `content` field
+- **List all clients:** `ListInitiativesInView` with `view: {"type": "All"}`
+- **Read a client's full details (overview, repo structure, domain notes):** `RetrieveEntities` on the initiative — these live in the initiative's `content` field
 - **Get a client's repo URL:** read the `links` array on the initiative
 
 When you start any task that needs client context, query Linear instead of looking for a hardcoded list. This keeps the skill in sync as clients are added or removed without repo changes.
@@ -308,7 +321,7 @@ are in the conversation, do not infer it**:
 > Is this within the signed scope, or is it a revision?
 
 - **Within scope** → **find the existing `M` project yourself.** List the
-  initiative's projects (`get_initiative` with `includeProjects: true`), read what
+  initiative's projects (`RetrieveEntities` on the initiative, selecting `projects`), read what
   each milestone covers, and place the work in the one it falls under. Only ask
   which project if two genuinely both fit. Do **not** create a project because none
   of the names happens to match the request's wording — milestone names are broad

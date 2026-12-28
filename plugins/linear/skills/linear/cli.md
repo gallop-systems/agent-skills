@@ -98,7 +98,7 @@ node linear.mjs create-issue --title 'Investigate perf issue' --state backlog \
   --project 'project-uuid' --milestone 'milestone-uuid'
 
 # Find the existing M project for the milestone this work falls under — do not create one.
-# (Prefer the MCP `get_initiative` with includeProjects; this lists them via the CLI.)
+# (Prefer the MCP `RetrieveEntities` on the initiative, selecting `projects`; this lists them via the CLI.)
 node linear.mjs list-projects            # copy the [KEY] M<n> project's UUID
 PROJECT_ID='project-uuid-here'
 # Find the deliverable milestone the work falls under — do not create one in an M project.
@@ -211,7 +211,7 @@ node linear.mjs batch-move-to-milestone "$MILESTONE_ID" "$ISSUE_ID_1" "$ISSUE_ID
 
 ## Raw GraphQL
 ```bash
-# Escape hatch for anything else, e.g. a field save_issue didn't apply
+# Escape hatch for anything else, e.g. a field UpdateIssue didn't apply
 node linear.mjs api 'mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }' \
   '{"id": "issue-uuid", "input": {"projectMilestoneId": "milestone-uuid"}}'
 ```
